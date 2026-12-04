@@ -35,7 +35,7 @@ fail_regex = [
     "(?i)segmentation fault",
     "DOOMGENERIC_TEST_FAILED",
 ]
-timeout = 180
+timeout = 600
 
 # The framework sizes the image for the overlay tree itself; keep room for
 # guest-side logs and temporary files after injection.

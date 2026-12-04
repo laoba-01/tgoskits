@@ -27,6 +27,7 @@ LIBGL_DEBUG=verbose LIBGL_ALWAYS_SOFTWARE=1 /usr/bin/weston \
     --backend=drm-backend.so \
     --renderer=gl \
     --shell=kiosk-shell.so \
+    --seat=seat0 \
     --no-config \
     --idle-time=0 \
     --log=/tmp/weston.log \
@@ -55,17 +56,70 @@ done
 
 export WAYLAND_DISPLAY="$DISP"
 
-hdr "L2: doomgeneric SDL2 Wayland (214x120, GL)"
+hdr "L1.5: EGL/GLES diagnostics"
+if command -v eglinfo >/dev/null 2>&1; then
+    eglinfo -B >/tmp/eglinfo.log 2>&1
+    rc=$?
+    # eglinfo exits non-zero when one of several platform probes is
+    # unavailable; the GLES report itself is the useful signal.
+    if [ "$rc" -eq 0 ] || grep -q "OpenGL ES profile version" /tmp/eglinfo.log; then
+        pass "L1.5: eglinfo (rc=$rc)"
+    else
+        fail "L1.5: eglinfo exited $rc"
+    fi
+    tail -20 /tmp/eglinfo.log 2>&1 || true
+else
+    info "L1.5: eglinfo not installed"
+fi
+
+hdr "L2: doomgeneric SDL2 Wayland (214x120, software renderer, diagnostic)"
 IWAD="/usr/share/games/doom/freedoom2.wad"
 if [ ! -f "$IWAD" ]; then
     IWAD="/usr/share/games/doom/freedoom1.wad"
 fi
 
 if [ -f "$IWAD" ]; then
+    echo "--- starting doomgeneric (SDL2 Wayland, software) ---"
+    rm -f /tmp/doomgeneric_sw_stdout.log /tmp/doomgeneric_sw_stderr.log
+
+    export DOOMWADPATH=/usr/share/games/doom
+    SDL_RENDER_DRIVER=software \
+    SDL_VIDEODRIVER=wayland \
+    SDL_AUDIODRIVER=dummy \
+    LIBGL_ALWAYS_SOFTWARE=1 \
+    SDL_RENDER_VSYNC=1 \
+    /usr/bin/doomgeneric \
+        -iwad "$IWAD" \
+        -nosound \
+        >/tmp/doomgeneric_sw_stdout.log 2>/tmp/doomgeneric_sw_stderr.log &
+    SW_PID=$!
+
+    sleep 5
+
+    if kill -0 "$SW_PID" 2>/dev/null; then
+        info "L2: software renderer alive (pid=$SW_PID)"
+        sleep 10
+        if kill -0 "$SW_PID" 2>/dev/null; then
+            info "L2: software renderer survived 15s"
+        else
+            wait "$SW_PID" 2>/dev/null
+            info "L2: software renderer exited early (exit=$?); diagnostic only"
+        fi
+        kill "$SW_PID" 2>/dev/null || true
+        wait "$SW_PID" 2>/dev/null || true
+    else
+        wait "$SW_PID" 2>/dev/null
+        RC=$?
+        case $RC in
+            139) info "L2: software renderer SIGSEGV; diagnostic only (GL is the app path)" ;;
+            *)   info "L2: software renderer exited early (exit=$RC); diagnostic only" ;;
+        esac
+    fi
+
+    hdr "L3: doomgeneric SDL2 Wayland (214x120, GL)"
     echo "--- starting doomgeneric (SDL2 Wayland, GL llvmpipe) ---"
     rm -f /tmp/doomgeneric_stdout.log /tmp/doomgeneric_stderr.log
 
-    export DOOMWADPATH=/usr/share/games/doom
     SDL_RENDER_DRIVER=opengles2 \
     SDL_VIDEODRIVER=wayland \
     SDL_AUDIODRIVER=dummy \
@@ -80,28 +134,54 @@ if [ -f "$IWAD" ]; then
     sleep 5
 
     if kill -0 "$DOOM_PID" 2>/dev/null; then
-        pass "L2: doomgeneric process alive (pid=$DOOM_PID)"
+        pass "L3: doomgeneric process alive (pid=$DOOM_PID)"
     else
         wait "$DOOM_PID" 2>/dev/null
         RC=$?
         case $RC in
-            139) fail "L2: doomgeneric SIGSEGV" ;;
-            *)   fail "L2: doomgeneric exited early (exit=$RC)" ;;
+            139) fail "L3: doomgeneric SIGSEGV" ;;
+            *)   fail "L3: doomgeneric exited early (exit=$RC)" ;;
         esac
     fi
 
     sleep 30
 
     if kill -0 "$DOOM_PID" 2>/dev/null; then
-        pass "L2: doomgeneric survived 35s (pid=$DOOM_PID)"
+        pass "L3: doomgeneric survived 35s (pid=$DOOM_PID)"
         kill "$DOOM_PID" 2>/dev/null || true
+        wait "$DOOM_PID" 2>/dev/null || true
     else
         wait "$DOOM_PID" 2>/dev/null
         RC=$?
         case $RC in
-            139) fail "L2: doomgeneric SIGSEGV" ;;
-            *)   fail "L2: doomgeneric exited early (exit=$RC)" ;;
+            139) fail "L3: doomgeneric SIGSEGV" ;;
+            *)   fail "L3: doomgeneric exited early (exit=$RC)" ;;
         esac
+    fi
+
+    hdr "L4: doomgeneric GL timedemo (demo1)"
+    rm -f /tmp/doom_timedemo.out /tmp/doom_timedemo.err
+    TIMEOUT_CMD=""
+    if command -v timeout >/dev/null 2>&1; then
+        TIMEOUT_CMD="timeout 180"
+    fi
+    SDL_RENDER_DRIVER=opengles2 \
+    SDL_VIDEODRIVER=wayland \
+    SDL_AUDIODRIVER=dummy \
+    LIBGL_ALWAYS_SOFTWARE=1 \
+    SDL_RENDER_VSYNC=1 \
+    $TIMEOUT_CMD /usr/bin/doomgeneric \
+        -iwad "$IWAD" -nosound -timedemo demo1 \
+        >/tmp/doom_timedemo.out 2>/tmp/doom_timedemo.err
+    rc=$?
+    if grep -qE "timed [0-9]+ gametics in [0-9]+ realtics" \
+        /tmp/doom_timedemo.err /tmp/doom_timedemo.out; then
+        pass "L4: timedemo completed"
+        grep -hE "timed [0-9]+ gametics" /tmp/doom_timedemo.err /tmp/doom_timedemo.out | tail -1
+    else
+        fail "L4: timedemo failed (rc=$rc)"
+        tail -20 /tmp/doom_timedemo.err 2>&1
+        tail -20 /tmp/doom_timedemo.out 2>&1
     fi
 else
     fail "L2: no freedoom IWAD found"
@@ -117,6 +197,14 @@ echo "--- doomgeneric stderr (raw) ---"
 cat /tmp/doomgeneric_stderr.log 2>&1
 echo "--- doomgeneric stdout (raw) ---"
 cat /tmp/doomgeneric_stdout.log 2>&1
+echo "--- doomgeneric software stderr (raw) ---"
+cat /tmp/doomgeneric_sw_stderr.log 2>&1
+echo "--- doomgeneric software stdout (raw) ---"
+cat /tmp/doomgeneric_sw_stdout.log 2>&1
+echo "--- doomgeneric timedemo stderr ---"
+cat /tmp/doom_timedemo.err 2>&1
+echo "--- doomgeneric timedemo stdout ---"
+cat /tmp/doom_timedemo.out 2>&1
 echo "--- SDL/renderer info ---"
 grep -iE 'renderer|error|failed' /tmp/doomgeneric_stderr.log 2>/dev/null || echo "(no renderer info found)"
 

@@ -8,8 +8,9 @@ compositor，然后通过 doomgeneric (SDL2 Wayland 输出) 运行 Doom 游戏�
 
 | 组件 | 状态 | 备注 |
 |---|---|---|
-| Weston DRM + GL (llvmpipe) | ✅ 正常 | `--renderer=gl` 路径，214x120 分辨率 |
-| doomgeneric + SDL Wayland | ✅ 正常 | SDL_RENDER_DRIVER=opengles2 + LIBGL_ALWAYS_SOFTWARE=1 |
+| Weston DRM + GL (llvmpipe) | ✅ 正常 | Weston 14 / Alpine v3.23，`--renderer=gl`，214x120 分辨率 |
+| doomgeneric + SDL Wayland (GL) | ✅ 正常 | SDL_RENDER_DRIVER=opengles2 + LIBGL_ALWAYS_SOFTWARE=1；35s 存活 + `-timedemo demo1` |
+| doomgeneric + SDL software | ⚠️ 诊断项 | SDL2 2.32 的 software renderer 在 Linux/StarryOS 都会 SIGSEGV（libSDL2 内读 VA:0x80）；不作为通过条件 |
 
 ## 分辨率说明
 
@@ -32,9 +33,26 @@ compositor，然后通过 doomgeneric (SDL2 Wayland 输出) 运行 Doom 游戏�
 
 1. 启动 Weston（`kiosk-shell`，DRM 后端，GL/llvmpipe 渲染器）
 2. 等待 Wayland socket 就绪（最多 120 秒）
-3. 启动 doomgeneric（SDL_VIDEODRIVER=wayland，SDL_RENDER_DRIVER=opengles2，LIBGL_ALWAYS_SOFTWARE=1）
-4. 验证进程存活 35 秒
-5. 输出 `DOOMGENERIC_TEST_PASSED` 或 `DOOMGENERIC_TEST_FAILED`
+3. `eglinfo -B` 确认 EGL/GLES 上报（诊断项，不单独判失败）
+4. 启动 doomgeneric（SDL_VIDEODRIVER=wayland，SDL_RENDER_DRIVER=opengles2，LIBGL_ALWAYS_SOFTWARE=1）
+5. 验证进程存活 35 秒
+6. 运行 `-timedemo demo1`，确认完成并打印 `timed ... gametics in ... realtics`
+7. 输出 `DOOMGENERIC_TEST_PASSED` 或 `DOOMGENERIC_TEST_FAILED`
+
+`SDL_RENDER_DRIVER=software` 的对照也会运行，但在 StarryOS 上目前是诊断项（见“当前状态”），不计入失败数。
+
+## Linux 基线
+
+基础镜像里带有 Linux guest 内核 `/guest/linux/linux-qemu`。提取后可以用 `init=/bin/sh` 启动同一个已注入 overlay 的 rootfs，并运行 `/usr/bin/test_doom_linux.sh`：
+
+```sh
+debugfs -R "dump /guest/linux/linux-qemu /tmp/linux-qemu" \
+    target/axbuild/rootfs/rootfs-x86_64-alpine.img
+# QEMU: -kernel /tmp/linux-qemu -append "root=/dev/vda rw rootfstype=ext4 console=ttyS0 init=/bin/sh"
+# guest: mount -t proc proc /proc; mount -t sysfs sys /sys; /usr/bin/test_doom_linux.sh
+```
+
+该脚本使用 Weston headless 后端，不依赖 DRM、udev 或输入设备，运行 software/GL/开局（`-warp 1 1`）场景；完整 timedemo 在 StarryOS 测试中执行（Linux TCG headless 下 full demo 太慢）。
 
 ## 构建说明
 
@@ -42,6 +60,8 @@ doomgeneric 从源代码构建，首次构建时从 GitHub 下载：
 
 - 源码地址：`https://github.com/ozkl/doomgeneric/archive/refs/heads/master.tar.gz`
 - 缓存路径：`target/doomgeneric-source.tar.gz`（已加入 `.gitignore`）
+
+prebuild 固定 Alpine **v3.23**（Weston 14）。edge 已经切到 Weston 16，shell 拆分且库名变成 libweston-16，与本 app 的 kiosk-shell/libweston 布局不兼容；固定版本也保证 Mesa/SDL 组合可复现。musl loader 以 0755 注入（0644 会让所有动态链接程序 EACCES）；`libweston-*`、`libexec_weston` 和插件依赖由 prebuild 动态解析复制。`sdl2-dev` 的头文件直接从固定版本的 APK 解出，避免其 `mesa-dev` 依赖把 clang/libclc 拉进 qemu-user 安装闭包。
 
 ### 构建流程
 
@@ -63,7 +83,8 @@ doomgeneric 从源代码构建，首次构建时从 GitHub 下载：
 
 | 包 | 用途 |
 |---|---|
-| weston + weston-backend-drm | Wayland compositor + DRM 后端 |
+| weston + weston-backend-drm | Wayland compositor + DRM 后端（v3.23 的 weston 包自带 kiosk-shell） |
+| weston-backend-headless | Linux 基线用的 headless 后端 |
 | mesa + mesa-egl + mesa-gl + mesa-dri-gallium + mesa-gbm | Mesa GL 库和 DRI 驱动 |
 | libinput + libxkbcommon + xkeyboard-config | 输入 + 键盘映射 |
 | pixman | 软件渲染回退 |

@@ -49,9 +49,13 @@ install_packages() {
     [[ -f /etc/resolv.conf ]] && cp /etc/resolv.conf "$staging_root/etc/resolv.conf"
     mkdir -p "$apk_cache"
 
+    # Pin the stack the app was built and tested against. edge currently
+    # provides Weston 16 (split shells, libweston-16) while this app's
+    # libweston-* layout and kiosk-shell assumptions come from Weston 14 in
+    # v3.23; using edge here also changes Mesa/SDL behaviour under TCG.
     cat > "$staging_root/etc/apk/repositories" <<'REPO'
-https://mirrors.aliyun.com/alpine/edge/main
-https://mirrors.aliyun.com/alpine/edge/community
+https://mirrors.aliyun.com/alpine/v3.23/main
+https://mirrors.aliyun.com/alpine/v3.23/community
 REPO
 
     echo "[doom] installing packages via qemu-user apk..."
@@ -64,11 +68,27 @@ REPO
             --keys-dir "$staging_root/etc/apk/keys" \
             --cache-dir "$apk_cache" \
             --update-cache --no-progress --no-scripts \
-            add weston weston-backend-drm mesa-gbm \
+            add weston weston-backend-drm weston-backend-headless mesa-gbm \
                 mesa mesa-egl mesa-gl mesa-dri-gallium mesa-utils \
                 libinput libxkbcommon pixman xkeyboard-config \
-                freedoom sdl2 \
-                gcc make musl-dev sdl2-dev sdl2_mixer-dev
+                freedoom sdl2 sdl2_mixer \
+                gcc make musl-dev
+
+    # sdl2-dev declares a dependency on mesa-dev, which drags in clang/libclc
+    # headers we do not need for this SDL-only build. Extract the pinned dev
+    # packages directly; their runtimes are in the dependency closure above.
+    local sdl_dev_apk="$apk_cache/sdl2-dev-2.32.10-r0.apk"
+    local sdl_mixer_dev_apk="$apk_cache/sdl2_mixer-dev-2.8.1-r0.apk"
+    if [[ ! -f "$sdl_dev_apk" ]]; then
+        curl -fsSL --connect-timeout 15 --max-time 60 -o "$sdl_dev_apk" \
+            "https://mirrors.aliyun.com/alpine/v3.23/community/x86_64/sdl2-dev-2.32.10-r0.apk"
+    fi
+    if [[ ! -f "$sdl_mixer_dev_apk" ]]; then
+        curl -fsSL --connect-timeout 15 --max-time 60 -o "$sdl_mixer_dev_apk" \
+            "https://mirrors.aliyun.com/alpine/v3.23/community/x86_64/sdl2_mixer-dev-2.8.1-r0.apk"
+    fi
+    tar xzf "$sdl_dev_apk" -C "$staging_root" --no-same-owner 2>/dev/null || true
+    tar xzf "$sdl_mixer_dev_apk" -C "$staging_root" --no-same-owner 2>/dev/null || true
 
     # debugfs rdump 可能丢失执行权限，修复关键二进制和动态链接器
     echo "[doom] fixing permissions in staging root..."
@@ -234,13 +254,28 @@ populate_overlay() {
     copy_file_to_overlay /usr/bin/weston 0755
     copy_runtime_dependencies /usr/bin/weston
 
-    # Weston backend/plugin 模块 (libweston-14/*.so, usr/lib/weston/*)
-    if [[ -d "$staging_root/usr/lib/libweston-14" ]]; then
-        mkdir -p "$overlay_dir/usr/lib/libweston-14"
-        find "$staging_root/usr/lib/libweston-14" -maxdepth 1 -type f | while read -r src; do
-            install -Dm0644 "$src" "$overlay_dir/usr/lib/libweston-14/$(basename "$src")"
+    # Weston core library + backend/renderer plugins. The package layout moved
+    # between Weston releases (libweston-14 -> libweston-16), so copy every
+    # libweston-* directory and the matching .so files instead of pinning one
+    # version.
+    for libweston_dir in "$staging_root"/usr/lib/libweston-*; do
+        [[ -d "$libweston_dir" ]] || continue
+        local name
+        name="$(basename "$libweston_dir")"
+        mkdir -p "$overlay_dir/usr/lib/$name"
+        find "$libweston_dir" -maxdepth 1 \( -type f -o -type l \) | while read -r src; do
+            local target="$src"
+            if [[ -L "$src" ]]; then
+                target="$(readlink -f "$src")"
+            fi
+            [[ -f "$target" ]] || continue
+            install -Dm0644 "$target" "$overlay_dir/usr/lib/$name/$(basename "$src")"
         done
-    fi
+    done
+    for libweston_lib in "$staging_root"/usr/lib/libweston-*.so*; do
+        [[ -e "$libweston_lib" ]] || continue
+        install -Dm0644 "$(readlink -f "$libweston_lib")" "$overlay_dir/usr/lib/$(basename "$libweston_lib")"
+    done
     if [[ -d "$staging_root/usr/lib/weston" ]]; then
         (cd "$staging_root" && find usr/lib/weston \( -type f -o -type l \) | while read -r rel; do
             local src="$staging_root/$rel"
@@ -251,14 +286,15 @@ populate_overlay() {
             install -Dm0644 "$target" "$overlay_dir/$rel"
         done)
     fi
-    # 解析 libweston-14 插件的 DT_NEEDED
-    if [[ -d "$overlay_dir/usr/lib/libweston-14" ]]; then
-        for so in "$overlay_dir/usr/lib/libweston-14"/*.so; do
-            [[ -f "$so" ]] || continue
-            local rel="${so#$overlay_dir}"
-            copy_runtime_dependencies "$rel" 2>/dev/null || true
-        done
-    fi
+    # Resolve DT_NEEDED for libexec and every Weston plugin. Without this the
+    # overlay has libexec_weston.so.0 but none of libweston/libinput/libevdev,
+    # and musl reports every Weston symbol as missing at startup.
+    for plugin in "$overlay_dir/usr/lib/weston"/*.so* \
+                  "$overlay_dir"/usr/lib/libweston-*/*.so*; do
+        [[ -f "$plugin" ]] || continue
+        local rel="${plugin#$overlay_dir}"
+        copy_runtime_dependencies "$rel" 2>/dev/null || true
+    done
 
     # Weston example clients (weston-simple-shm, 等)
     if [[ -d "$staging_root/usr/libexec/weston" ]]; then
@@ -326,8 +362,11 @@ populate_overlay() {
     done
 
     # === 动态链接器 (musl) ===
+    # The kernel runs the ELF interpreter through open_exec(), so the loader
+    # itself must keep its executable bit; 0644 breaks exec of every dynamically
+    # linked guest binary (including /sbin/init -> /bin/busybox).
     [[ -f "$staging_root/lib/ld-musl-x86_64.so.1" ]] && \
-        install -Dm0644 "$staging_root/lib/ld-musl-x86_64.so.1" "$overlay_dir/lib/ld-musl-x86_64.so.1"
+        install -Dm0755 "$staging_root/lib/ld-musl-x86_64.so.1" "$overlay_dir/lib/ld-musl-x86_64.so.1"
 
     # === doomgeneric ===
     local doom_bin_out="$workspace/target/.doomgeneric"
@@ -340,6 +379,7 @@ populate_overlay() {
     fi
     copy_runtime_dependencies /usr/bin/doomgeneric
     install -Dm0755 "$app_dir/test_doom.sh" "$overlay_dir/usr/bin/test_doom.sh"
+    install -Dm0755 "$app_dir/test_doom_linux.sh" "$overlay_dir/usr/bin/test_doom_linux.sh"
 
     # === mesa-utils / weston-info ===
     for bin in eglinfo weston-info; do
