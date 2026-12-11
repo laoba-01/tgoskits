@@ -5,7 +5,7 @@ use core::sync::atomic::AtomicU32;
 
 use bytemuck::AnyBitPattern;
 
-use crate::{device::TtyTermiosGate, sync::RawSpinLock};
+use crate::sync::{Mutex, RawSpinLock};
 
 pub mod job;
 #[cfg(all(test, axtest))]
@@ -26,9 +26,11 @@ pub struct Terminal {
     pub job_control: job::JobControl,
     pub window_size: RawSpinLock<WindowSize>,
     pub termios: RawSpinLock<Arc<termios::Termios2>>,
+    /// Serializes termios transactions with readers' sample-and-copy critical
+    /// sections. The pty master and slave share the same `termios`, so this
+    /// lock also covers a setter issued on either end.
+    pub termios_serial: Mutex<()>,
     pub pty_number: AtomicU32,
-    /// Serializes blocking reads with termios updates (Linux `termios_rwsem`).
-    pub termios_gate: Arc<TtyTermiosGate>,
 }
 impl Default for Terminal {
     fn default() -> Self {
@@ -43,8 +45,8 @@ impl Default for Terminal {
                 ws_ypixel: 0,
             }),
             termios: RawSpinLock::new(Arc::new(termios::Termios2::default())),
+            termios_serial: Mutex::new(()),
             pty_number: AtomicU32::new(0),
-            termios_gate: Arc::new(TtyTermiosGate::new()),
         }
     }
 }
