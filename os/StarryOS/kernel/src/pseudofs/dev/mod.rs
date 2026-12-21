@@ -19,6 +19,7 @@ mod fb;
 pub mod ion;
 mod irq_service;
 mod kmsg;
+mod kvm;
 #[cfg(feature = "k230-kpu")]
 mod kpu;
 #[cfg(feature = "dev-log")]
@@ -689,6 +690,17 @@ fn builder(
             SpecialNodeKind::CharacterDevice,
             DeviceId::new(1, 11),
             Arc::new(kmsg::Kmsg),
+        )
+        .into_ops(),
+    );
+    // /dev/kvm — Linux KVM control node (char major 10, minor 232).
+    root.add(
+        "kvm",
+        DeviceNode::new(
+            fs.clone(),
+            SpecialNodeKind::CharacterDevice,
+            kvm::KVM_DEVICE_ID,
+            Arc::new(kvm::Kvm),
         )
         .into_ops(),
     );
