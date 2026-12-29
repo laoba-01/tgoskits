@@ -1,0 +1,6 @@
+# Harness-suite isolation: kill every sideband model caller so each mock
+# request is a scenario turn. The session-title plugin otherwise sends its
+# own /v1/messages call ("Generate the session title...") that would consume
+# the scripted reply meant for the next agent turn.
+- id: session-title-llm
+  disabled: true

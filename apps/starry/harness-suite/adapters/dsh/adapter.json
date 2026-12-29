@@ -1,0 +1,35 @@
+{
+  "id": "dsh",
+  "display_name": "DeepSeek Harness",
+  "version": "0.3.0-rc.4",
+  "protocol": "anthropic",
+  "launch": {
+    "mode": "exec",
+    "cmd": ["{cli_dir}/dsh", "headless", "--approval-policy", "never", "{prompt}"],
+    "env": {
+      "DEEPSEEK_BASE_URL": "{mock_url}",
+      "DEEPSEEK_API_KEY": "sk-mock",
+      "DSH_HOME": "{home}/dsh-home",
+      "DSH_PERMISSION_MODE": "danger-full-access"
+    }
+  },
+  "config_files": [
+    {
+      "path": "{home}/dsh-home/profiles/headless/cordis.patch.yml",
+      "template": "cordis.patch.yml.tmpl"
+    }
+  ],
+  "tools": {
+    "write": { "name": "write", "input_template": "{\"file_path\":\"{path}\",\"content\":\"{content}\"}" },
+    "read": { "name": "read", "input_template": "{\"file_path\":\"{path}\"}" },
+    "edit": { "name": "edit", "input_template": "{\"file_path\":\"{path}\",\"old_string\":\"{old}\",\"new_string\":\"{new}\"}" },
+    "shell": { "name": "bash", "input_template": "{\"description\":\"{command}\",\"command\":\"{command}\"}" },
+    "search": null,
+    "git": null,
+    "fetch": null
+  },
+  "ui": { "kind": "none" },
+  "caps": ["D1_FS", "D2_SHELL", "D3_SEARCH", "D4_GIT", "D5_NET"],
+  "markers": { "success": [], "exit_code": 0 },
+  "timeouts": { "default_ms": 180000, "d6_ms": 120000 }
+}
